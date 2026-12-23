@@ -4,35 +4,36 @@ Customers register, upload documents for printing, get a server-calculated price
 orders. Staff manage orders, prices, stock, payments (recorded manually, pay-at-shop) and reports.
 No online payments, no delivery management (first release scope).
 
-**Stack:** HTML5, CSS3, vanilla JavaScript (static frontend) + PHP 8.1+ (JSON API, PDO prepared statements) + MySQL/MariaDB.
-No frameworks and no paid services.
+**Stack:** HTML5, CSS3, vanilla JavaScript + PHP 8.1+ (Vercel's community runtime uses PHP 8.5) + MySQL/MariaDB + private Vercel Blob storage.
 
 ```
 Browser ──► Frontend (static files)           frontend/  → Vercel in production, Apache/XAMPP locally
               │  fetch /api/...  (cookies + CSRF header)
               ▼
-            PHP API    backend/public/index.php  → conventional PHP host in production, XAMPP locally
+            PHP API    api/index.php             → Vercel PHP Function, XAMPP locally
               │  PDO
               ▼
-            MySQL      database/schema.sql       + private upload storage outside the web root
+            Managed MySQL + private Vercel Blob uploads
 ```
 
-> **Why not PHP on Vercel?** Vercel has no official PHP runtime. PHP there only runs through a community runtime, with a
-> read-only filesystem and a 4.5 MB request-body limit, which does not suit private document uploads and sessions.
-> So Vercel serves the static frontend and PHP runs on a normal PHP host with its own MySQL database.
+Vercel does not provide an official PHP runtime. This project uses the community `vercel-php@0.9.0` runtime to run the existing
+PHP API as a Vercel Function. Sessions and application data live in MySQL; customer documents upload directly to private Vercel
+Blob storage, avoiding Vercel Function request-size limits and ephemeral filesystem storage. The database and Blob store must be
+provisioned and connected before deployment.
 
 ## Project layout
 
 | Path | Purpose |
 |---|---|
 | `frontend/` | Static site (hash-routed single-page app): `index.html`, `config.js`, `assets/css`, `assets/js` (+ `views/`) |
-| `backend/public/` | The only web-exposed backend folder: `index.php` (front controller), `.htaccess` |
+| `backend/public/` | PHP front controller (`index.php`) and local Apache rules |
 | `backend/src/` | `Core/` (router, session, CSRF, auth, validation, DB), `Services/` (pricing, orders, uploads, reports), `Controllers/` |
+| `api/` | Vercel PHP Function entry point and private Blob upload-token endpoint |
 | `backend/bin/` | CLI tools: `create-admin.php`, `purge-old-files.php` |
-| `backend/storage/` | Private uploads and logs (never served; gitignored) |
+| `backend/storage/` | Local-only private uploads and logs (gitignored; Vercel uses Blob and stderr) |
 | `backend/tests/` | `unit.php`, `integration.php`, `reset-db.php` |
-| `database/` | `schema.sql` (tables, keys, indexes) and `seed.sql` (SAMPLE data only) |
-| `scripts/build.mjs` | Builds `frontend/` into `dist/` for Vercel (API URL from env + CSP) |
+| `database/` | `schema.sql`, `seed.sql` (SAMPLE data only), and Vercel storage migration |
+| `scripts/build.mjs` | Builds `frontend/` into `dist/` for Vercel (API config, Blob client bundle, CSP) |
 | `tests/frontend/` | Browser-like end-to-end test (jsdom) |
 | `vercel.json`, `package.json` | Vercel configuration and scripts |
 
@@ -87,7 +88,9 @@ php -S 127.0.0.1:8000 -t backend/public           # API at http://127.0.0.1:8000
 |---|---|---|
 | `DB_HOST` `DB_PORT` `DB_NAME` `DB_USER` `DB_PASS` | `127.0.0.1` `3306` `obedprint` `root` (empty) | MySQL connection |
 | `DB_SSL_CA` | empty | CA certificate path if your MySQL provider requires TLS |
-| `UPLOAD_DIR` | `backend/storage/uploads` | **Private** document storage. In production use an absolute path outside the web root, writable by PHP |
+| `UPLOAD_DIR` | `backend/storage/uploads` | Local-only private document storage. Vercel uploads use private Blob storage instead |
+| `BLOB_READ_WRITE_TOKEN` | — | Vercel Blob store token; required for Vercel uploads and downloads |
+| `OBEDPRINT_INTERNAL_TOKEN` | — | Shared secret for private PHP/Node upload registration and download signing |
 | `LOG_CHANNEL` / `LOG_DIR` | `file` / `backend/storage/logs` | `stderr` logs to the server error log instead |
 | `SESSION_SECURE` | `auto` | `true` in production (HTTPS only cookies) |
 | `SESSION_SAMESITE` | `Lax` | `None` only for direct cross-site API calls (see Deployment) |
@@ -102,53 +105,39 @@ finishing, paper sizes and products in **Admin > Services & pricing** and **Stat
 
 ## 3. Production deployment
 
-You need three things: **(a)** a MySQL database, **(b)** a PHP host for `backend/`, **(c)** Vercel for `frontend/`.
+You need a managed MySQL database and a private Vercel Blob store attached to the Vercel project. The PHP API and frontend are deployed together on Vercel.
 
-### a) Database
-Create a MySQL 5.7+/8 (or MariaDB 10.4+) database and a dedicated user with access to it only. Import `database/schema.sql`
-then `database/seed.sql` (placeholder content you will replace in the admin). Enforce TLS if the provider offers it.
+### a) Provision storage
+Create a MySQL 8/MariaDB database with a dedicated application user and TLS enabled. It must accept connections from Vercel Functions.
+For a new database, import `database/schema.sql` then `database/seed.sql`; the seed data is placeholder content to replace in Admin.
+For an existing database, run `database/vercel-storage-migration.sql` instead—do not re-import `schema.sql`, which drops tables.
+Attach a **private** Vercel Blob store to this project. The database stores orders, accounts, sessions and file metadata; document
+contents remain in Blob and are only downloaded after the API checks the signed-in customer or staff permissions. Downloads use
+short-lived signed Blob URLs, so large files do not pass through a Vercel Function response.
 
-### b) PHP backend
-1. Host requirements: PHP 8.1+ (only 8.3 was available for testing), `pdo_mysql`, `mbstring`, `fileinfo` (+ `zip` recommended), HTTPS, Apache with `mod_rewrite`
-   and `AllowOverride` enabled for `.htaccess` (on Nginx, route every non-file request to `backend/public/index.php`).
-2. Upload `backend/` and set the **document root to `backend/public`**. Keep `storage/` out of the web root; set `UPLOAD_DIR`
-   to an absolute private, writable directory.
-3. Set the environment variables from section 2 (host control panel, or a `backend/.env` that is not web-accessible):
-   `DB_*`, `UPLOAD_DIR`, `SESSION_SECURE=true`, `ALLOWED_ORIGINS=https://<your-frontend-domain>`, `APP_DEBUG=false`.
-4. Create the admin from a shell on the host: `php backend/bin/create-admin.php --name="..." --email=...`
-   (no shell? run the same command locally with `DB_*` pointing at the remote database, if the provider allows remote connections).
-5. Optional daily cron for retention: `php backend/bin/purge-old-files.php` (only acts when *Keep customer files for (days)* is set).
-6. Verify `https://<backend>/api/health` returns `{"ok":true,...}` and that `https://<backend>/.env` is **not** reachable.
+### b) Deploy on Vercel
+1. Import the repository in Vercel with Framework Preset **Other** and the repository root as the project root.
+   The included `vercel.json` builds `dist/`, deploys the PHP API through `vercel-php@0.9.0`, and routes `/api/*` to it.
+2. Set `API_BASE_URL=/api` and add these environment variables to Vercel (Production, Preview and Development as needed):
+   `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASS`, `BLOB_READ_WRITE_TOKEN`,
+   `OBEDPRINT_INTERNAL_TOKEN`, `APP_ENV=production`, `APP_DEBUG=false`, `SESSION_SECURE=true`,
+   `SESSION_SAMESITE=Lax`, `TRUST_PROXY=true`, and `LOG_CHANNEL=stderr`.
+   Set `DB_SSL_CA` if the database provider requires a CA file. Keep all credentials in Vercel, never in source control.
+3. Generate `OBEDPRINT_INTERNAL_TOKEN` with `openssl rand -hex 32` and use the exact same value in the PHP and Node Function environments.
+   `BLOB_READ_WRITE_TOKEN` is available after attaching the private Blob store.
+4. Redeploy after setting environment variables. Verify `https://<your-project>.vercel.app/api/health` returns
+   `{"ok":true,"data":{"status":"ok",...}}`, then test registration, login, a document upload, customer download, and staff download.
+5. Create the initial admin using `php backend/bin/create-admin.php` from a trusted local machine configured to connect to the production
+   database, or from a Vercel-supported one-off command environment. Do not expose admin credentials in deployment logs.
 
-### c) Frontend on Vercel
-1. Push the repository to GitHub (work on branches and merge through pull requests; do not push to `main` directly).
-2. In Vercel: *Add New Project* -> import the repo. `vercel.json` already sets the build command (`node scripts/build.mjs`)
-   and output directory (`dist`). Framework preset: **Other**.
-3. Choose how the browser reaches the API:
-
-| | **A. Same-origin proxy (recommended)** | **B. Direct cross-origin** |
-|---|---|---|
-| Vercel env | `API_BASE_URL=/api` (default) | `API_BASE_URL=https://api.your-domain.com/api` |
-| Edit | `vercel.json` > `rewrites[0].destination` -> `https://<your-backend-host>/api/:path*` | nothing |
-| Backend env | `ALLOWED_ORIGINS=https://<your-vercel-domain>`, `SESSION_SAMESITE=Lax` | `ALLOWED_ORIGINS=https://<frontend-domain>`; `SESSION_SAMESITE=Lax` if both are on the **same registrable domain** (e.g. `www.example.com` + `api.example.com`), otherwise `None` |
-| Cookies | First-party | Same-site (fine) or third-party (`None`; may be blocked by Safari/Firefox/Chrome privacy settings) |
-
-   Best-supported setup: put frontend and backend on subdomains of one domain you own and use B with `SESSION_SAMESITE=Lax`.
-   Avoid B with `SESSION_SAMESITE=None` on unrelated domains: login cookies can be blocked by browsers.
-4. The build writes `dist/config.js` from `API_BASE_URL` and adds a Content-Security-Policy that allows only that API origin.
-   The build **fails** if the URL is not HTTPS (or points to localhost on Vercel), so a localhost URL can never reach production.
-5. After the first deployment, check on the live URL: register, log in, upload a document near your size limit, place an
-   order, then log in as admin and download that document.
-
-> **Not verified in this build:** I could not deploy to Vercel or a real PHP host from the development environment. Proxy mode (A)
-> depends on how Vercel forwards `Origin`/`Host` headers and request bodies to an external origin, and on any size limit it applies
-> to proxied uploads. Test with a staging deployment before launch; if uploads fail through the proxy, use B on one registrable domain.
+The PHP runtime is community-maintained, not an official Vercel runtime. Local XAMPP still uses its existing PHP/MySQL and filesystem
+upload path; Vercel production uses managed MySQL and private Blob storage.
 
 ## 4. Tests
 
 ```bash
-npm install                                  # once (installs jsdom for the frontend test only)
-php backend/tests/unit.php                   # 45 unit tests: pricing maths, validation, upload checks, routing
+npm install                                  # once (installs the Blob SDK, esbuild and jsdom)
+php backend/tests/unit.php                   # 46 unit tests: pricing maths, validation, upload checks, routing
 # Backend + frontend integration tests need an EMPTY throw-away database whose name contains "test":
 mysql -u root -e "CREATE DATABASE obedprint_test CHARACTER SET utf8mb4"
 export TEST_DB_NAME=obedprint_test TEST_DB_USER=root TEST_DB_PASS=
@@ -163,7 +152,7 @@ npm run test:frontend                        # 62 UI checks: the real frontend c
 - PDO prepared statements everywhere (emulation off); server-side validation of every field; all output escaped (frontend uses an auto-escaping template helper).
 - CSRF token required on every state-changing request; strict origin checks; sessions in the database, HttpOnly + SameSite cookies, ID regeneration on login, idle timeouts (admin 30 min).
 - Role-based authorization on every route; customers only ever query rows with their own `customer_id` (other customers' orders/files return 404).
-- Uploads: allow-listed extensions, MIME + magic-byte checks, size limit, random stored names with a neutral extension, stored outside the web root, streamed only after an ownership/role check as attachments with `nosniff`. Admin downloads are logged.
+- Uploads: allow-listed extensions, MIME + magic-byte checks, size limit, randomized private Blob paths on Vercel (private files outside the web root locally), downloaded only after an ownership/role check using short-lived signed URLs. Admin downloads are logged.
 - Prices, totals and stock are always computed/checked on the server inside transactions with row locks; browser values are never trusted.
 - Security headers on API responses; strict CSP on the built frontend (no inline scripts or styles).
 
@@ -181,4 +170,4 @@ notice and terms text, domain names, hosting accounts, who owns the GitHub/Verce
 - No malware scanning of uploads (only type/content validation); staff should open documents in their normal, updated tools.
 - Page counts are entered by the customer; staff verify them and may adjust the final price (the customer sees the change and reason).
 - Product images are links (`https://` or a site path); there is no image upload. Customers are not editable by admins yet.
-- Backups are not automated: schedule database and `UPLOAD_DIR` backups with your host.
+- Backups are not automated: configure database backups and a recovery/retention plan for the Vercel Blob store.

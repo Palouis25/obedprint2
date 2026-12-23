@@ -36,12 +36,29 @@ export const api = {
   post: (p, json) => send('POST', p, { json }),
   put: (p, json) => send('PUT', p, { json }),
   upload: (p, form) => send('POST', p, { form }),
+  csrfToken: async () => {
+    if (!csrf) csrf = (await send('GET', '/csrf')).csrf;
+    return csrf;
+  },
 };
 
 /** Downloads a protected file with the session cookie and saves it (links cannot carry the cookie header-free in all setups). */
 export async function downloadFile(path, filename) {
   const res = await fetch(API_BASE + path, { credentials: CROSS_ORIGIN ? 'include' : 'same-origin' });
   if (!res.ok) { let m = 'Download failed.'; try { m = (await res.json()).error.message; } catch { /* ignore */ } throw new ApiError(res.status, m); }
+  if (res.headers.get('content-type')?.includes('application/json')) {
+    let payload;
+    try { payload = await res.json(); } catch { throw new ApiError(res.status, 'The server returned an unexpected response.'); }
+    const url = payload?.data?.download_url;
+    try {
+      const parsed = new URL(url);
+      if (!payload?.ok || parsed.protocol !== 'https:' || !/^[a-z0-9-]+\.private\.blob\.vercel-storage\.com$/i.test(parsed.hostname)) {
+        throw new Error();
+      }
+    } catch { throw new ApiError(res.status, 'The server returned an invalid download link.'); }
+    window.location.assign(url);
+    return;
+  }
   const blob = await res.blob();
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = filename || 'document'; document.body.appendChild(a); a.click(); a.remove();

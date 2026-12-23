@@ -6,12 +6,14 @@
 import { cpSync, rmSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, process.env.BUILD_OUT_DIR || 'dist');
 const apiBase = (process.env.API_BASE_URL || '/api').trim().replace(/\/+$/, '');
 
 function fail(msg) { console.error('Build failed: ' + msg); process.exit(1); }
+if (process.env.VERCEL && apiBase !== '/api') fail('Vercel deployments must use API_BASE_URL=/api so the PHP API and Blob upload function stay same-origin.');
 let apiOrigin = null;
 if (/^https?:\/\//i.test(apiBase)) {
   let u; try { u = new URL(apiBase); } catch { fail(`API_BASE_URL is not a valid URL: ${apiBase}`); }
@@ -26,10 +28,23 @@ mkdirSync(out, { recursive: true });
 cpSync(join(root, 'frontend'), out, { recursive: true });
 
 // config.js: JSON.stringify output is safe inside a JS file; also escape "</" defensively.
-writeFileSync(join(out, 'config.js'), `window.OBEDPRINT_CONFIG = ${JSON.stringify({ apiBase }).replace(/</g, '\\u003c')};\n`);
+const blobUploads = Boolean(process.env.VERCEL);
+writeFileSync(join(out, 'config.js'), `window.OBEDPRINT_CONFIG = ${JSON.stringify({ apiBase, blobUploads }).replace(/</g, '\\u003c')};\n`);
 
+if (blobUploads) {
+  await build({
+    entryPoints: [join(root, 'frontend/assets/js/blob-upload.client.js')],
+    outfile: join(out, 'assets/js/blob-upload.client.js'),
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2020',
+  });
+}
+
+const blobOrigin = blobUploads ? ' https://*.blob.vercel-storage.com' : '';
 const csp = ["default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: https:", "font-src 'self'",
-  `connect-src 'self'${apiOrigin ? ' ' + apiOrigin : ''}`, "base-uri 'self'", "form-action 'self'", "object-src 'none'"].join('; ');
+  `connect-src 'self'${apiOrigin ? ' ' + apiOrigin : ''}${blobOrigin}`, "base-uri 'self'", "form-action 'self'", "object-src 'none'"].join('; ');
 const indexPath = join(out, 'index.html');
 let index = readFileSync(indexPath, 'utf8');
 if (!index.includes('<meta charset="utf-8">')) fail('index.html is missing the charset meta tag.');

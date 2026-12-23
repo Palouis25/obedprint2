@@ -19,12 +19,26 @@ use ObedPrint\Core\Logger;
 use ObedPrint\Core\Request;
 use ObedPrint\Core\Response;
 use ObedPrint\Core\Router;
+use ObedPrint\Services\UploadService;
 
 Response::securityHeaders();
 
 try {
     $req = Request::fromGlobals();
     Cors::handle($req);
+
+    if ($req->method === 'POST' && $req->path === '/internal/blob-upload') {
+        $expected = Env::get('OBEDPRINT_INTERNAL_TOKEN', '');
+        $provided = $req->header('X-Internal-Token') ?? '';
+        if ($expected === '' || !hash_equals($expected, $provided)) {
+            throw new HttpException(403, 'Not authorized.');
+        }
+        $action = $req->body['action'] ?? 'register';
+        $result = $action === 'discard'
+            ? UploadService::discardPendingBlob($req->body)
+            : UploadService::registerPendingBlob($req->body);
+        Response::json($result);
+    }
 
     $r = new Router();
     $s = ['session' => true];

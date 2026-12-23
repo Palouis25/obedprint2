@@ -50,8 +50,8 @@ final class OrderService
     }
 
     /**
-     * Creates a printing order. $file is the output of UploadService::validate plus 'stored_name'
-     * (already moved to private storage by the caller; the caller removes it if this throws).
+     * Creates a printing order. $file is validated metadata plus 'stored_name', already saved to
+     * local private storage or private Blob storage by the caller.
      */
     public static function createPrintOrder(array $customer, array $estimate, array $file, string $phone, ?string $note): array
     {
@@ -77,6 +77,10 @@ final class OrderService
             }
             $pdo->prepare('INSERT INTO uploads (order_id, customer_id, stored_name, original_name, mime_type, file_size, sha256) VALUES (?,?,?,?,?,?,?)')
                 ->execute([$orderId, $customer['id'], $file['stored_name'], $file['original_name'], $file['mime'], $file['size'], $file['sha256']]);
+            if (isset($file['pending_blob_url'])) {
+                $pdo->prepare('DELETE FROM pending_blob_uploads WHERE blob_url = ? AND customer_id = ?')
+                    ->execute([$file['pending_blob_url'], $customer['id']]);
+            }
             self::addHistory($pdo, $orderId, null, null, 'pending_review', 'Order submitted by customer');
             return ['order_ref' => $ref, 'estimated_total' => $calc['total']];
         });

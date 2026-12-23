@@ -94,6 +94,7 @@ foreach ([
     '/obedprint/backend/public/api/services?x=1' => '/services',
     '/api/orders/OP-ABCD-2345' => '/orders/OP-ABCD-2345',
     '/obedprint/backend/public/index.php/api/health' => '/health',
+    '/api/index.php/api/health' => '/health',
     '/api' => '/',
 ] as $uri => $expected) {
     $_SERVER['REQUEST_URI'] = $uri;

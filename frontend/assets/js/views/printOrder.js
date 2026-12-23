@@ -1,4 +1,4 @@
-import { api, ApiError } from '../api.js';
+import { api, ApiError, API_BASE } from '../api.js';
 import { state } from '../store.js';
 import { html, money, esc, field, choice, checkbox, busy, showErrors, clearErrors, toast, debounce, fmtBytes, $, $$ } from '../lib.js';
 import { navigate } from '../main.js';
@@ -93,11 +93,46 @@ export async function render(root, { query }) {
     e.preventDefault(); clearErrors(form);
     const f = fileInput.files[0];
     if (!f) { showErrors(form, { fields: { file: 'Please choose a document to upload.' } }); return; }
-    const o = body(); const fd = new FormData();
-    Object.entries(o).forEach(([k, v]) => fd.append(k, Array.isArray(v) ? v.join(',') : v));
-    fd.append('contact_phone', form.elements.contact_phone.value); fd.append('customer_note', form.elements.customer_note.value); fd.append('file', f);
     const btn = $('#submit-btn', root); busy(btn, true, 'Uploading and submitting');
-    try { const r = await api.upload('/orders/print', fd); toast(`Order ${r.order_ref} submitted.`, 'ok'); navigate('/orders/' + encodeURIComponent(r.order_ref)); }
+    try {
+      let r;
+      if (window.OBEDPRINT_CONFIG?.blobUploads) {
+        const { upload } = await import('../blob-upload.client.js');
+        const csrf = await api.csrfToken();
+        const ext = f.name.split('.').pop().toLowerCase();
+        const pathname = `uploads/${state.user.id}/${crypto.randomUUID()}/${encodeURIComponent(f.name)}`;
+        const blob = await upload(pathname, f, {
+          access: 'private',
+          handleUploadUrl: `${API_BASE}/blob-upload`,
+          contentType: f.type || 'application/octet-stream',
+          clientPayload: JSON.stringify({ original_name: f.name }),
+          headers: { 'X-CSRF-Token': csrf },
+        });
+        let registered = false;
+        try {
+          await api.post('/blob-upload', { action: 'register', url: blob.url, original_name: f.name });
+          registered = true;
+          r = await api.post('/orders/print', {
+            ...body(),
+            contact_phone: form.elements.contact_phone.value,
+            customer_note: form.elements.customer_note.value,
+            blob_url: blob.url,
+          });
+        } catch (err) {
+          if (!registered || (err instanceof ApiError && err.status >= 400 && err.status < 500)) {
+            try { await api.post('/blob-upload', { action: 'discard', url: blob.url }); }
+            catch (cleanupError) { console.error('Could not clean up failed document upload:', cleanupError); }
+          }
+          throw err;
+        }
+      } else {
+        const o = body(); const fd = new FormData();
+        Object.entries(o).forEach(([k, v]) => fd.append(k, Array.isArray(v) ? v.join(',') : v));
+        fd.append('contact_phone', form.elements.contact_phone.value); fd.append('customer_note', form.elements.customer_note.value); fd.append('file', f);
+        r = await api.upload('/orders/print', fd);
+      }
+      toast(`Order ${r.order_ref} submitted.`, 'ok'); navigate('/orders/' + encodeURIComponent(r.order_ref));
+    }
     catch (err) { if (err instanceof ApiError) showErrors(form, err); else throw err; } finally { busy(btn, false); }
   });
 }

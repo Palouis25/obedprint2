@@ -4,13 +4,19 @@
   "private": true,
   "description": "ObedPrint online printing and stationery ordering system",
   "type": "module",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "test:frontend": "node tests/frontend/app.test.mjs",
     "test:backend": "php backend/tests/unit.php && php backend/tests/integration.php"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "jsdom": "^24.1.0"
+  },
+  "dependencies": {
+    "@vercel/blob": "^3.0.1"
   }
 }

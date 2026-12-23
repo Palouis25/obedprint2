@@ -77,27 +77,53 @@ final class OrderController
         $note = $v->str('customer_note', false, 0, 1000, true);
         $v->fail();
 
-        $f = $r->files['file'] ?? null;
-        if (!is_array($f) || is_array($f['error'] ?? null)) {
-            throw new ValidationException(['file' => 'Please choose a document to upload.']);
+        $blobUrl = $r->body['blob_url'] ?? null;
+        $isBlob = $blobUrl !== null;
+        $temporary = null;
+        if ($isBlob) {
+            if (!is_string($blobUrl)) {
+                throw new ValidationException(['file' => 'The uploaded document is invalid.']);
+            }
+            $st = Db::pdo()->prepare('SELECT original_name, mime_type, file_size FROM pending_blob_uploads
+                WHERE blob_url = ? AND customer_id = ? AND expires_at > UTC_TIMESTAMP()');
+            $st->execute([$blobUrl, $user['id']]);
+            $pending = $st->fetch();
+            if (!$pending) {
+                throw new ValidationException(['file' => 'The uploaded document expired. Please upload it again.']);
+            }
+            $temporary = UploadService::downloadToTemp($blobUrl, (int) $pending['file_size']);
+            $f = [
+                'tmp_name' => $temporary,
+                'name' => $pending['original_name'],
+                'size' => (int) $pending['file_size'],
+            ];
+        } else {
+            $f = $r->files['file'] ?? null;
+            if (!is_array($f) || is_array($f['error'] ?? null)) {
+                throw new ValidationException(['file' => 'Please choose a document to upload.']);
+            }
+            match ($f['error']) {
+                UPLOAD_ERR_OK => null,
+                UPLOAD_ERR_NO_FILE => throw new ValidationException(['file' => 'Please choose a document to upload.']),
+                UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => throw new ValidationException(['file' => 'The file is larger than this server allows.']),
+                default => throw new ValidationException(['file' => 'The upload failed. Please try again.']),
+            };
+            if (!is_uploaded_file($f['tmp_name'])) {
+                throw new ValidationException(['file' => 'The upload failed. Please try again.']);
+            }
         }
-        match ($f['error']) {
-            UPLOAD_ERR_OK => null,
-            UPLOAD_ERR_NO_FILE => throw new ValidationException(['file' => 'Please choose a document to upload.']),
-            UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => throw new ValidationException(['file' => 'The file is larger than this server allows.']),
-            default => throw new ValidationException(['file' => 'The upload failed. Please try again.']),
-        };
-        if (!is_uploaded_file($f['tmp_name'])) {
-            throw new ValidationException(['file' => 'The upload failed. Please try again.']);
-        }
-        $info = UploadService::validate($f['tmp_name'], (string) $f['name'], (int) $f['size'], Settings::allowedExtensions(), Settings::maxUploadBytes());
 
-        $stored = UploadService::store($f['tmp_name']);
         try {
-            $res = OrderService::createPrintOrder($user, $estimate, $info + ['stored_name' => $stored], $phone, $note);
+            $info = UploadService::validate($f['tmp_name'], (string) $f['name'], (int) $f['size'], Settings::allowedExtensions(), Settings::maxUploadBytes());
+            $stored = $isBlob ? $blobUrl : UploadService::store($f['tmp_name']);
+            $file = $info + ['stored_name' => $stored];
+            if ($isBlob) $file['pending_blob_url'] = $blobUrl;
+            $res = OrderService::createPrintOrder($user, $estimate, $file, $phone, $note);
         } catch (\Throwable $e) {
-            UploadService::delete($stored); // never leave orphaned private files behind
+            if (!$isBlob && isset($stored)) UploadService::delete($stored);
             throw $e;
+        } finally {
+            if ($temporary !== null) @unlink($temporary);
         }
         RateLimiter::hit($key);
         Logger::info('Print order created', ['ref' => $res['order_ref'], 'customer' => $user['id']]);

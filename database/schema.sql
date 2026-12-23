@@ -4,7 +4,7 @@ SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 
 DROP TABLE IF EXISTS stock_movements, payments, order_price_changes, order_status_history,
-  uploads, order_items, orders, price_rules, finishing_options, paper_sizes, services,
+  pending_blob_uploads, uploads, order_items, orders, price_rules, finishing_options, paper_sizes, services,
   products, product_categories, customers, admins, settings, login_attempts, sessions;
 
 CREATE TABLE settings (
@@ -169,7 +169,7 @@ CREATE TABLE uploads (
   upload_id     INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   order_id      INT UNSIGNED NOT NULL,
   customer_id   INT UNSIGNED NOT NULL,
-  stored_name   VARCHAR(80)  NOT NULL,
+  stored_name   VARCHAR(512) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   original_name VARCHAR(255) NOT NULL,
   mime_type     VARCHAR(100) NOT NULL,
   file_size     INT UNSIGNED NOT NULL,
@@ -181,6 +181,19 @@ CREATE TABLE uploads (
   UNIQUE KEY uq_uploads_stored (stored_name),
   KEY idx_uploads_order (order_id),
   KEY idx_uploads_customer (customer_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE pending_blob_uploads (
+  pathname      VARCHAR(950) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+  blob_url      VARCHAR(512) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+  customer_id   INT UNSIGNED NOT NULL,
+  original_name VARCHAR(255) NOT NULL,
+  mime_type     VARCHAR(100) NOT NULL,
+  file_size     INT UNSIGNED NOT NULL,
+  expires_at    DATETIME NOT NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_pending_blob_customer FOREIGN KEY (customer_id) REFERENCES customers(customer_id) ON DELETE CASCADE,
+  KEY idx_pending_blob_expiry (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE order_status_history (

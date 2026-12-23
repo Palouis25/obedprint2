@@ -35,7 +35,12 @@ final class Request
     public static function fromGlobals(): self
     {
         $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
-        $path = preg_match('#/api(/[^?]*)?$#', rawurldecode($uri), $m) ? ($m[1] ?? '/') : '/';
+        $decoded = rawurldecode($uri);
+        if (preg_match('#/api/index\.php/api(/.*)?$#', $decoded, $m)) {
+            $path = $m[1] ?? '/';
+        } else {
+            $path = preg_match('#/api(/.*)?$#', $decoded, $m) ? ($m[1] ?? '/') : '/';
+        }
         $path = '/' . trim($path, '/');
         return new self(strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET'), $path, $_GET, $_POST, $_FILES, $_SERVER);
     }
